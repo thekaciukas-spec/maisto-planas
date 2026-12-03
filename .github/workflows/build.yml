@@ -1,0 +1,82 @@
+name: Sukompiliuoti programėlę
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: build
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: iPhone (web versija)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Išpakuoti kodą
+        run: |
+          if [ -f kodas.zip ]; then unzip -o -q kodas.zip -d /tmp/kodas && cp -r /tmp/kodas/maisto-planas/. . ; fi
+          if [ -f firebaseConfig.js ]; then cp firebaseConfig.js src/firebaseConfig.js; fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Paruošti projektą
+        run: bash ci/prepare.sh
+      - name: Sukompiliuoti web versiją
+        working-directory: app
+        run: |
+          npx expo export --platform web
+          node ../ci/pwa.mjs
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: app/dist
+
+  pages:
+    name: Paskelbti iPhone versiją
+    needs: web
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4
+
+  android:
+    name: Android (APK)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Išpakuoti kodą
+        run: |
+          if [ -f kodas.zip ]; then unzip -o -q kodas.zip -d /tmp/kodas && cp -r /tmp/kodas/maisto-planas/. . ; fi
+          if [ -f firebaseConfig.js ]; then cp firebaseConfig.js src/firebaseConfig.js; fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Paruošti projektą
+        run: bash ci/prepare.sh
+      - name: Sugeneruoti Android projektą
+        working-directory: app
+        run: npx expo prebuild --platform android --no-install
+      - name: Sukompiliuoti APK
+        working-directory: app/android
+        run: ./gradlew assembleRelease --no-daemon
+      - name: Įkelti APK į „Releases“
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/android/app/build/outputs/apk/release/app-release.apk MaistoPlanas.apk
+          gh release delete naujausia --yes --cleanup-tag || true
+          gh release create naujausia MaistoPlanas.apk --title "Maisto planas (versija ${{ github.run_number }})" --notes "Atsisiųsk MaistoPlanas.apk telefone ir įdiek. Jei telefonas paklaus, leisk diegti iš šio šaltinio."
